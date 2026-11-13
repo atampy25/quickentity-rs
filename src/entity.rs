@@ -5,7 +5,7 @@ use std::{
 	str::FromStr
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ecow::EcoString;
 use fn_error_context::context;
 use glacier_commons::metadata::{ResourceMetadata, ResourceReference, RuntimeID};
@@ -852,14 +852,53 @@ pub struct Property {
 #[cfg_attr(feature = "rune", rune(constructor))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Type)]
-pub struct ExposedEntity {
-	/// Whether there are multiple target entities.
-	#[serde(rename = "isArray")]
-	pub is_array: bool,
+#[serde(try_from = "ExposedEntityProxy")]
+pub enum ExposedEntity {
+	/// A single target entity that will be accessed.
+	Single(Option<Ref>),
 
-	/// The target entity (or entities) that will be accessed.
-	#[serde(rename = "refersTo")]
-	pub refers_to: Vec<Ref>
+	/// An array of target entities that will be accessed.
+	Array(Vec<Ref>)
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Serialize, Deserialize, Type)]
+#[serde(untagged)]
+enum ExposedEntityProxy {
+	Single(Option<Ref>),
+	Array(Vec<Ref>),
+	Legacy {
+		/// Whether there are multiple target entities.
+		#[serde(rename = "isArray")]
+		is_array: bool,
+
+		/// The target entity (or entities) that will be accessed.
+		#[serde(rename = "refersTo")]
+		refers_to: Vec<Ref>
+	}
+}
+
+impl TryFrom<ExposedEntityProxy> for ExposedEntity {
+	type Error = anyhow::Error;
+
+	#[try_fn]
+	fn try_from(value: ExposedEntityProxy) -> Result<Self> {
+		match value {
+			ExposedEntityProxy::Single(x) => Self::Single(x),
+			ExposedEntityProxy::Array(x) => Self::Array(x),
+			ExposedEntityProxy::Legacy { is_array, refers_to } => {
+				if is_array {
+					Self::Array(refers_to)
+				} else {
+					if refers_to.len() > 1 {
+						bail!("Exposed entity marked as non-array but has multiple target entities");
+					}
+
+					Self::Single(refers_to.into_iter().next())
+				}
+			}
+		}
+	}
 }
 
 /// A property alias.

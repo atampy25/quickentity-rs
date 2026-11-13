@@ -176,6 +176,7 @@ pub enum SubEntityOperation {
 		EcoString
 	),
 
+	#[deprecated = "Superseded by PatchPropertyValue, which creates the property if it does not exist"]
 	#[cfg_attr(feature = "rune", rune(constructor))]
 	AddProperty(
 		#[cfg_attr(feature = "rune", rune(get, set, as_into = String))]
@@ -210,6 +211,7 @@ pub enum SubEntityOperation {
 		EcoString
 	),
 
+	#[deprecated = "Superseded by PatchPlatformSpecificPropertyValue, which creates the property if it does not exist"]
 	#[cfg_attr(feature = "rune", rune(constructor))]
 	AddPlatformSpecificProperty(
 		#[cfg_attr(feature = "rune", rune(get, set, as_into = String))]
@@ -347,6 +349,14 @@ pub enum SubEntityOperation {
 	),
 
 	#[cfg_attr(feature = "rune", rune(constructor))]
+	PatchArrayExposedEntity(
+		#[cfg_attr(feature = "rune", rune(get, set, as_into = String))]
+		#[specta(type = String)]
+		EcoString,
+		#[cfg_attr(feature = "rune", rune(get, set))] Vec<RefArrayPatchOperation>
+	),
+
+	#[cfg_attr(feature = "rune", rune(constructor))]
 	RemoveExposedEntity(
 		#[cfg_attr(feature = "rune", rune(get, set, as_into = String))]
 		#[specta(type = String)]
@@ -439,6 +449,51 @@ pub enum ArrayPatchOperation {
 
 		#[cfg_attr(feature = "rune", rune(get, set))]
 		new: Variant
+	}
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Type)]
+#[cfg_attr(feature = "rune", derive(better_rune_derive::Any))]
+#[cfg_attr(feature = "rune", rune(item = ::quickentity_rs::patch))]
+#[cfg_attr(feature = "rune", rune_derive(DEBUG_FMT, PARTIAL_EQ, CLONE))]
+#[cfg_attr(feature = "rune", rune(constructor))]
+pub struct RefItemSelector(
+	#[cfg_attr(feature = "rune", rune(get, set))] pub Ref,
+	#[cfg_attr(feature = "rune", rune(get, set))] pub usize
+);
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Type)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "rune", derive(better_rune_derive::Any))]
+#[cfg_attr(feature = "rune", rune(item = ::quickentity_rs::patch))]
+#[cfg_attr(feature = "rune", rune_derive(DEBUG_FMT, PARTIAL_EQ, CLONE))]
+pub enum RefArrayPatchOperation {
+	#[cfg_attr(feature = "rune", rune(constructor))]
+	Add {
+		/// Preferred over `after`.
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		before: Vec<RefItemSelector>,
+
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		after: Vec<RefItemSelector>,
+
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		item: Ref
+	},
+
+	#[cfg_attr(feature = "rune", rune(constructor))]
+	Remove {
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		item: RefItemSelector
+	},
+
+	#[cfg_attr(feature = "rune", rune(constructor))]
+	Replace {
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		item: RefItemSelector,
+
+		#[cfg_attr(feature = "rune", rune(get, set))]
+		new: Ref
 	}
 }
 

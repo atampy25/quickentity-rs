@@ -16,7 +16,7 @@ use glacier_commons::{
 	metadata::{ResourceMetadata, ResourceReference, RuntimeID}
 };
 use identity_hash::BuildIdentityHasher;
-use itertools::{EitherOrBoth, Itertools};
+use itertools::Itertools;
 use patch::{ArrayPatchOperation, Patch, PatchOperation, PropertyOverrideConnection, SubEntityOperation};
 use rayon::prelude::*;
 use thiserror::Error;
@@ -28,7 +28,7 @@ use crate::{
 		PropertyAlias, Ref, SubEntity, SubType
 	},
 	game::{FromQuickEntity, ToGame, ToQuickEntity},
-	patch::{ItemSelector, VariantPatch},
+	patch::{ItemSelector, RefArrayPatchOperation, RefItemSelector, VariantPatch},
 	variant::Variant
 };
 
@@ -102,10 +102,10 @@ pub enum ArrayPatchDiagnostic {
 	NoSuchElementsBeforeAfter,
 
 	#[error("couldn't find element {element:?} to remove")]
-	NoSuchElementToRemove { element: ItemSelector },
+	NoSuchElementToRemove { element: (serde_json::Value, usize) },
 
 	#[error("couldn't find element {element:?} to replace")]
-	NoSuchElementToReplace { element: ItemSelector }
+	NoSuchElementToReplace { element: (serde_json::Value, usize) }
 }
 
 /// Apply a patch to an entity. Returns whether the entity was modified.
@@ -221,6 +221,7 @@ fn apply_patch_operation(
 					}
 				}
 
+				#[allow(deprecated)]
 				SubEntityOperation::AddProperty(name, data) => {
 					if let Some(existing) = entity.properties.get(&name) {
 						modified = data != *existing;
@@ -265,16 +266,28 @@ fn apply_patch_operation(
 					}
 
 					VariantPatch::ArrayPatch(patch) => {
-						let property = entity
-							.properties
-							.get_mut(&property_name)
-							.context("PatchPropertyValue couldn't find expected property!")?;
+						if let Some(property) = entity.properties.get_mut(&property_name) {
+							let Variant::Array(_, value) = &mut property.value else {
+								bail!("PatchPropertyValue expected property to be an array!");
+							};
 
-						let Variant::Array(_, value) = &mut property.value else {
-							bail!("PatchPropertyValue expected property to be an array!");
-						};
+							modified = apply_array_patch(value, patch, property_name, &mut emit)?;
+						} else {
+							let mut value = vec![];
+							apply_array_patch(&mut value, patch, property_name.to_owned(), &mut emit)?;
 
-						modified = apply_array_patch(value, patch, property_name, &mut emit)?;
+							if let Some(ty) = value.first().map(|x| x.variant_type()) {
+								modified = true;
+								entity.properties.insert(
+									property_name,
+									Property {
+										value: Variant::Array(ty, value),
+										post_init
+									}
+								);
+							}
+							// Otherwise, the created array had no elements so no need to create the property
+						}
 					}
 				},
 
@@ -288,6 +301,7 @@ fn apply_patch_operation(
 					ent.post_init = value;
 				}
 
+				#[allow(deprecated)]
 				SubEntityOperation::AddPlatformSpecificProperty(platform, name, data) => {
 					let entry = entity.platform_specific_properties.entry(platform).or_default();
 
@@ -344,18 +358,32 @@ fn apply_patch_operation(
 						}
 
 						VariantPatch::ArrayPatch(patch) => {
-							let property = entity
+							if let Some(property) = entity
 								.platform_specific_properties
 								.get_mut(&platform)
-								.context("PatchPlatformSpecificPropertyValue couldn't find expected platform!")?
-								.get_mut(&property_name)
-								.context("PatchPlatformSpecificPropertyValue couldn't find expected property!")?;
+								.and_then(|x| x.get_mut(&property_name))
+							{
+								let Variant::Array(_, value) = &mut property.value else {
+									bail!("PatchPlatformSpecificPropertyValue expected property to be an array!");
+								};
 
-							let Variant::Array(_, value) = &mut property.value else {
-								bail!("PatchPlatformSpecificPropertyValue expected property to be an array!");
-							};
+								modified = apply_array_patch(value, patch, property_name, &mut emit)?;
+							} else {
+								let mut value = vec![];
+								apply_array_patch(&mut value, patch, property_name.to_owned(), &mut emit)?;
 
-							modified = apply_array_patch(value, patch, property_name, &mut emit)?;
+								if let Some(ty) = value.first().map(|x| x.variant_type()) {
+									modified = true;
+									entity.platform_specific_properties.entry(platform).or_default().insert(
+										property_name,
+										Property {
+											value: Variant::Array(ty, value),
+											post_init
+										}
+									);
+								}
+								// Otherwise, the created array had no elements so no need to create the property
+							}
 						}
 					}
 				}
@@ -538,6 +566,19 @@ fn apply_patch_operation(
 				SubEntityOperation::SetExposedEntity(name, data) => {
 					modified = entity.exposed_entities.get(&name) != Some(&data);
 					entity.exposed_entities.insert(name, data);
+				}
+
+				SubEntityOperation::PatchArrayExposedEntity(name, ops) => {
+					let (is_single, mut value) = match entity.exposed_entities.get(&name) {
+						None | Some(ExposedEntity::Single(None)) => (true, vec![]),
+						Some(ExposedEntity::Single(Some(target))) => (true, vec![target.to_owned()]),
+						Some(ExposedEntity::Array(targets)) => (false, targets.to_owned())
+					};
+
+					modified |= is_single;
+					modified |= apply_ref_array_patch(&mut value, ops, name.to_owned(), &mut emit)?;
+
+					entity.exposed_entities.insert(name, ExposedEntity::Array(value));
 				}
 
 				SubEntityOperation::RemoveExposedEntity(name) => {
@@ -899,248 +940,274 @@ fn apply_patch_operation(
 	modified
 }
 
-#[try_fn]
-#[context("Failure applying array patch")]
-#[hotpath::measure]
-pub fn apply_array_patch(
-	arr: &mut Vec<Variant>,
-	patch: Vec<ArrayPatchOperation>,
-	identifier: EcoString,
-	mut emit: impl FnMut(Diagnostic)
-) -> Result<bool> {
-	#[hotpath::measure]
-	fn find_selector_index(arr: &[Variant], selector: &ItemSelector) -> Option<usize> {
-		let ItemSelector(wanted, occurrence) = selector;
-		let mut seen = 0usize;
+macro_rules! array_patch_logic {
+	($item_ty:ty, $selector_ty:path, $op_ty:ident, $item_eq_func:ident, $apply_func:ident, $gen_func:ident) => {
+		#[try_fn]
+		#[context("Failure applying array patch")]
+		#[hotpath::measure]
+		pub fn $apply_func(
+			arr: &mut Vec<$item_ty>,
+			patch: Vec<$op_ty>,
+			identifier: EcoString,
+			mut emit: impl FnMut(Diagnostic)
+		) -> Result<bool> {
+			#[hotpath::measure]
+			fn find_selector_index(arr: &[$item_ty], selector: &$selector_ty) -> Option<usize> {
+				let $selector_ty(wanted, occurrence) = selector;
+				let mut seen = 0usize;
 
-		for (idx, value) in arr.iter().enumerate() {
-			if value.rough_eq(wanted) {
-				if seen == *occurrence {
-					return Some(idx);
+				for (idx, value) in arr.iter().enumerate() {
+					if value.$item_eq_func(wanted) {
+						if seen == *occurrence {
+							return Some(idx);
+						}
+
+						seen += 1;
+					}
 				}
 
-				seen += 1;
+				None
 			}
+
+			let mut modified = false;
+
+			'op: for operation in patch {
+				match operation {
+					$op_ty::Add { before, after, item } => {
+						let has_selectors = !before.is_empty() || !after.is_empty();
+						for pair in before.into_iter().zip_longest(after.into_iter().rev()) {
+							let (before, after) = pair.left_and_right();
+
+							if let Some(before) = before
+								&& let Some(idx) = find_selector_index(arr, &before)
+							{
+								modified = true;
+								arr.insert(idx, item);
+								continue 'op;
+							}
+
+							if let Some(after) = after
+								&& let Some(idx) = find_selector_index(arr, &after)
+							{
+								modified = true;
+								arr.insert(idx + 1, item);
+								continue 'op;
+							}
+						}
+
+						modified = true;
+						arr.push(item);
+
+						if has_selectors {
+							emit(Diagnostic::ArrayPatch {
+								identifier: identifier.to_owned(),
+								diagnostic: ArrayPatchDiagnostic::NoSuchElementsBeforeAfter
+							});
+							continue;
+						}
+					}
+
+					$op_ty::Remove { item } => {
+						if let Some(idx) = find_selector_index(arr, &item) {
+							modified = true;
+							arr.remove(idx);
+						} else {
+							emit(Diagnostic::ArrayPatch {
+								identifier: identifier.to_owned(),
+								diagnostic: ArrayPatchDiagnostic::NoSuchElementToRemove {
+									element: (serde_json::to_value(&item.0)?, item.1)
+								}
+							});
+						}
+					}
+
+					$op_ty::Replace { item, new } => {
+						if let Some(idx) = find_selector_index(arr, &item) {
+							modified = true;
+							arr[idx] = new;
+						} else {
+							emit(Diagnostic::ArrayPatch {
+								identifier: identifier.to_owned(),
+								diagnostic: ArrayPatchDiagnostic::NoSuchElementToReplace {
+									element: (serde_json::to_value(&item.0)?, item.1)
+								}
+							});
+
+							modified = true;
+							arr.push(new);
+						}
+					}
+				}
+			}
+
+			modified
 		}
 
-		None
-	}
+		#[hotpath::measure]
+		fn $gen_func(original: &[$item_ty], modified: &[$item_ty]) -> Vec<$op_ty> {
+			#[hotpath::measure]
+			fn selector_for_index(arr: &[$item_ty], index: usize) -> $selector_ty {
+				let item = arr
+					.get(index)
+					.expect("selector_for_index called with out-of-bounds index")
+					.to_owned();
 
-	let mut modified = false;
+				let occurrence = arr
+					.iter()
+					.take(index + 1)
+					.filter(|candidate| (*candidate).$item_eq_func(&item))
+					.count()
+					.saturating_sub(1);
 
-	'op: for operation in patch {
-		match operation {
-			ArrayPatchOperation::Add { before, after, item } => {
-				let has_selectors = !before.is_empty() || !after.is_empty();
-				for pair in before.into_iter().zip_longest(after.into_iter().rev()) {
-					let (before, after) = pair.left_and_right();
+				$selector_ty(item, occurrence)
+			}
 
-					if let Some(before) = before
-						&& let Some(idx) = find_selector_index(arr, &before)
-					{
-						modified = true;
-						arr.insert(idx, item);
-						continue 'op;
-					}
+			#[derive(Debug)]
+			enum Action {
+				Insert { index: usize, new_index: usize },
+				Remove { index: usize },
+				Replace { index: usize, new_index: usize }
+			}
 
-					if let Some(after) = after
-						&& let Some(idx) = find_selector_index(arr, &after)
-					{
-						modified = true;
-						arr.insert(idx + 1, item);
-						continue 'op;
+			let n = original.len();
+			let m = modified.len();
+			let mut dp = vec![vec![0usize; m + 1]; n + 1];
+
+			for (i, row) in dp.iter_mut().enumerate() {
+				row[0] = i;
+			}
+
+			for (j, el) in dp[0].iter_mut().enumerate() {
+				*el = j;
+			}
+
+			for i in 1..=n {
+				for j in 1..=m {
+					if original[i - 1].$item_eq_func(&modified[j - 1]) {
+						dp[i][j] = dp[i - 1][j - 1];
+					} else {
+						dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j].min(dp[i][j - 1]));
 					}
 				}
+			}
 
-				modified = true;
-				arr.push(item);
+			let mut actions: Vec<Action> = Vec::new();
+			let mut i = n;
+			let mut j = m;
 
-				if has_selectors {
-					emit(Diagnostic::ArrayPatch {
-						identifier: identifier.to_owned(),
-						diagnostic: ArrayPatchDiagnostic::NoSuchElementsBeforeAfter
+			while i > 0 || j > 0 {
+				if i > 0 && j > 0 && original[i - 1].$item_eq_func(&modified[j - 1]) && dp[i][j] == dp[i - 1][j - 1] {
+					i -= 1;
+					j -= 1;
+					continue;
+				}
+
+				if i > 0 && j > 0 && dp[i][j] == dp[i - 1][j - 1] + 1 {
+					actions.push(Action::Replace {
+						index: i - 1,
+						new_index: j - 1
 					});
+					i -= 1;
+					j -= 1;
+					continue;
+				}
+
+				if i > 0 && dp[i][j] == dp[i - 1][j] + 1 {
+					actions.push(Action::Remove { index: i - 1 });
+					i -= 1;
+					continue;
+				}
+
+				if j > 0 && dp[i][j] == dp[i][j - 1] + 1 {
+					actions.push(Action::Insert {
+						index: i,
+						new_index: j - 1
+					});
+					j -= 1;
 					continue;
 				}
 			}
 
-			ArrayPatchOperation::Remove { item } => {
-				if let Some(idx) = find_selector_index(arr, &item) {
-					modified = true;
-					arr.remove(idx);
-				} else {
-					emit(Diagnostic::ArrayPatch {
-						identifier: identifier.to_owned(),
-						diagnostic: ArrayPatchDiagnostic::NoSuchElementToRemove { element: item }
-					});
+			let mut ops: Vec<$op_ty> = Vec::new();
+			let mut working = original.to_vec();
+
+			for action in actions {
+				match action {
+					Action::Insert { index, new_index } => {
+						let before = if index < working.len() {
+							(index..working.len())
+								.map(|i| selector_for_index(&working, i))
+								.collect()
+						} else {
+							vec![]
+						};
+
+						let after = if index > 0 {
+							(0..index).map(|i| selector_for_index(&working, i)).collect()
+						} else {
+							vec![]
+						};
+
+						let item = modified
+							.get(new_index)
+							.expect("insert referencing out-of-bounds new_index")
+							.to_owned();
+
+						ops.push($op_ty::Add {
+							before,
+							after,
+							item: item.to_owned()
+						});
+						working.insert(index, item);
+					}
+
+					Action::Remove { index } => {
+						let selector = selector_for_index(&working, index);
+						ops.push($op_ty::Remove {
+							item: selector.to_owned()
+						});
+						working.remove(index);
+					}
+
+					Action::Replace { index, new_index } => {
+						let selector = selector_for_index(&working, index);
+						let new_item = modified
+							.get(new_index)
+							.expect("replace referencing out-of-bounds new_index")
+							.to_owned();
+
+						ops.push($op_ty::Replace {
+							item: selector.to_owned(),
+							new: new_item.to_owned()
+						});
+
+						working[index] = new_item;
+					}
 				}
 			}
 
-			ArrayPatchOperation::Replace { item, new } => {
-				if let Some(idx) = find_selector_index(arr, &item) {
-					modified = true;
-					arr[idx] = new;
-				} else {
-					emit(Diagnostic::ArrayPatch {
-						identifier: identifier.to_owned(),
-						diagnostic: ArrayPatchDiagnostic::NoSuchElementToReplace { element: item }
-					});
-
-					modified = true;
-					arr.push(new);
-				}
-			}
+			ops
 		}
-	}
-
-	modified
+	};
 }
 
-#[hotpath::measure]
-fn generate_array_patch(original: &[Variant], modified: &[Variant]) -> Vec<ArrayPatchOperation> {
-	#[hotpath::measure]
-	fn selector_for_index(arr: &[Variant], index: usize) -> ItemSelector {
-		let item = arr
-			.get(index)
-			.expect("selector_for_index called with out-of-bounds index")
-			.to_owned();
+array_patch_logic!(
+	Variant,
+	ItemSelector,
+	ArrayPatchOperation,
+	rough_eq,
+	apply_array_patch,
+	generate_array_patch
+);
 
-		let occurrence = arr
-			.iter()
-			.take(index + 1)
-			.filter(|candidate| candidate.rough_eq(&item))
-			.count()
-			.saturating_sub(1);
-
-		ItemSelector(item, occurrence)
-	}
-
-	#[derive(Debug)]
-	enum Action {
-		Insert { index: usize, new_index: usize },
-		Remove { index: usize },
-		Replace { index: usize, new_index: usize }
-	}
-
-	let n = original.len();
-	let m = modified.len();
-	let mut dp = vec![vec![0usize; m + 1]; n + 1];
-
-	for (i, row) in dp.iter_mut().enumerate() {
-		row[0] = i;
-	}
-
-	for (j, el) in dp[0].iter_mut().enumerate() {
-		*el = j;
-	}
-
-	for i in 1..=n {
-		for j in 1..=m {
-			if original[i - 1].rough_eq(&modified[j - 1]) {
-				dp[i][j] = dp[i - 1][j - 1];
-			} else {
-				dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j].min(dp[i][j - 1]));
-			}
-		}
-	}
-
-	let mut actions: Vec<Action> = Vec::new();
-	let mut i = n;
-	let mut j = m;
-
-	while i > 0 || j > 0 {
-		if i > 0 && j > 0 && original[i - 1].rough_eq(&modified[j - 1]) && dp[i][j] == dp[i - 1][j - 1] {
-			i -= 1;
-			j -= 1;
-			continue;
-		}
-
-		if i > 0 && j > 0 && dp[i][j] == dp[i - 1][j - 1] + 1 {
-			actions.push(Action::Replace {
-				index: i - 1,
-				new_index: j - 1
-			});
-			i -= 1;
-			j -= 1;
-			continue;
-		}
-
-		if i > 0 && dp[i][j] == dp[i - 1][j] + 1 {
-			actions.push(Action::Remove { index: i - 1 });
-			i -= 1;
-			continue;
-		}
-
-		if j > 0 && dp[i][j] == dp[i][j - 1] + 1 {
-			actions.push(Action::Insert {
-				index: i,
-				new_index: j - 1
-			});
-			j -= 1;
-			continue;
-		}
-	}
-
-	let mut ops: Vec<ArrayPatchOperation> = Vec::new();
-	let mut working = original.to_vec();
-
-	for action in actions {
-		match action {
-			Action::Insert { index, new_index } => {
-				let before = if index < working.len() {
-					(index..working.len())
-						.map(|i| selector_for_index(&working, i))
-						.collect()
-				} else {
-					vec![]
-				};
-
-				let after = if index > 0 {
-					(0..index).map(|i| selector_for_index(&working, i)).collect()
-				} else {
-					vec![]
-				};
-
-				let item = modified
-					.get(new_index)
-					.expect("insert referencing out-of-bounds new_index")
-					.to_owned();
-
-				ops.push(ArrayPatchOperation::Add {
-					before,
-					after,
-					item: item.to_owned()
-				});
-				working.insert(index, item);
-			}
-
-			Action::Remove { index } => {
-				let selector = selector_for_index(&working, index);
-				ops.push(ArrayPatchOperation::Remove {
-					item: selector.to_owned()
-				});
-				working.remove(index);
-			}
-
-			Action::Replace { index, new_index } => {
-				let selector = selector_for_index(&working, index);
-				let new_item = modified
-					.get(new_index)
-					.expect("replace referencing out-of-bounds new_index")
-					.to_owned();
-
-				ops.push(ArrayPatchOperation::Replace {
-					item: selector.to_owned(),
-					new: new_item.to_owned()
-				});
-
-				working[index] = new_item;
-			}
-		}
-	}
-
-	ops
-}
+array_patch_logic!(
+	Ref,
+	RefItemSelector,
+	RefArrayPatchOperation,
+	eq,
+	apply_ref_array_patch,
+	generate_ref_array_patch
+);
 
 #[try_fn]
 #[context("Failure generating patch from two entities")]
@@ -1271,9 +1338,31 @@ pub fn generate_patch(original: &Entity, modified: &Entity) -> Result<Patch> {
 						));
 					}
 				} else {
+					if let Variant::Array(_, new_value) = &new_property_data.value {
+						let ops = generate_array_patch(&[], new_value);
+
+						patch.push(PatchOperation::PatchEntity(
+							entity_id.to_owned(),
+							SubEntityOperation::PatchPropertyValue(
+								property_name.to_owned(),
+								VariantPatch::ArrayPatch(ops),
+								new_property_data.post_init
+							)
+						));
+					} else {
+						patch.push(PatchOperation::PatchEntity(
+							entity_id.to_owned(),
+							SubEntityOperation::PatchPropertyValue(
+								property_name.to_owned(),
+								VariantPatch::Set(new_property_data.value.to_owned()),
+								new_property_data.post_init
+							)
+						));
+					}
+
 					patch.push(PatchOperation::PatchEntity(
 						entity_id.to_owned(),
-						SubEntityOperation::AddProperty(property_name.to_owned(), new_property_data.to_owned())
+						SubEntityOperation::SetPropertyPostInit(property_name.to_owned(), new_property_data.post_init)
 					));
 				}
 			}
@@ -1348,26 +1437,74 @@ pub fn generate_patch(original: &Entity, modified: &Entity) -> Result<Patch> {
 								));
 							}
 						} else {
+							if let Variant::Array(_, new_value) = &new_property_data.value {
+								let ops = generate_array_patch(&[], new_value);
+
+								patch.push(PatchOperation::PatchEntity(
+									entity_id.to_owned(),
+									SubEntityOperation::PatchPlatformSpecificPropertyValue(
+										platform_name.to_owned(),
+										property_name.to_owned(),
+										VariantPatch::ArrayPatch(ops),
+										new_property_data.post_init
+									)
+								));
+							} else {
+								patch.push(PatchOperation::PatchEntity(
+									entity_id.to_owned(),
+									SubEntityOperation::PatchPlatformSpecificPropertyValue(
+										platform_name.to_owned(),
+										property_name.to_owned(),
+										VariantPatch::Set(new_property_data.value.to_owned()),
+										new_property_data.post_init
+									)
+								));
+							}
+
 							patch.push(PatchOperation::PatchEntity(
 								entity_id.to_owned(),
-								SubEntityOperation::AddPlatformSpecificProperty(
+								SubEntityOperation::SetPlatformSpecificPropertyPostInit(
 									platform_name.to_owned(),
 									property_name.to_owned(),
-									new_property_data.to_owned()
+									new_property_data.post_init
 								)
 							));
 						}
 					}
 				} else {
 					for (property_name, new_property_data) in new_properties_data {
+						if let Variant::Array(_, new_value) = &new_property_data.value {
+							let ops = generate_array_patch(&[], new_value);
+
+							patch.push(PatchOperation::PatchEntity(
+								entity_id.to_owned(),
+								SubEntityOperation::PatchPlatformSpecificPropertyValue(
+									platform_name.to_owned(),
+									property_name.to_owned(),
+									VariantPatch::ArrayPatch(ops),
+									new_property_data.post_init
+								)
+							));
+						} else {
+							patch.push(PatchOperation::PatchEntity(
+								entity_id.to_owned(),
+								SubEntityOperation::PatchPlatformSpecificPropertyValue(
+									platform_name.to_owned(),
+									property_name.to_owned(),
+									VariantPatch::Set(new_property_data.value.to_owned()),
+									new_property_data.post_init
+								)
+							));
+						}
+
 						patch.push(PatchOperation::PatchEntity(
 							entity_id.to_owned(),
-							SubEntityOperation::AddPlatformSpecificProperty(
+							SubEntityOperation::SetPlatformSpecificPropertyPostInit(
 								platform_name.to_owned(),
 								property_name.to_owned(),
-								new_property_data.to_owned()
+								new_property_data.post_init
 							)
-						))
+						));
 					}
 				}
 			}
@@ -1696,10 +1833,35 @@ pub fn generate_patch(original: &Entity, modified: &Entity) -> Result<Patch> {
 				if !old_entity_data.exposed_entities.contains_key(exposed_entity)
 					|| old_entity_data.exposed_entities.get(exposed_entity).ctx? != data
 				{
-					patch.push(PatchOperation::PatchEntity(
-						entity_id.to_owned(),
-						SubEntityOperation::SetExposedEntity(exposed_entity.to_owned(), data.to_owned())
-					));
+					match data {
+						ExposedEntity::Single(_) => {
+							patch.push(PatchOperation::PatchEntity(
+								entity_id.to_owned(),
+								SubEntityOperation::SetExposedEntity(exposed_entity.to_owned(), data.to_owned())
+							));
+						}
+
+						ExposedEntity::Array(targets) => {
+							let existing = if let Some(existing) = old_entity_data.exposed_entities.get(exposed_entity)
+							{
+								match existing {
+									ExposedEntity::Single(None) => vec![],
+									ExposedEntity::Single(Some(target)) => vec![target.to_owned()],
+									ExposedEntity::Array(targets) => targets.to_owned()
+								}
+							} else {
+								vec![]
+							};
+
+							patch.push(PatchOperation::PatchEntity(
+								entity_id.to_owned(),
+								SubEntityOperation::PatchArrayExposedEntity(
+									exposed_entity.to_owned(),
+									generate_ref_array_patch(&existing, targets)
+								)
+							));
+						}
+					}
 				}
 			}
 
@@ -2275,17 +2437,34 @@ macro_rules! impl_exposed_entity {
 	) => {
 		Ok((
 			$exposed_entity.name.to_owned(),
-			ExposedEntity {
-				is_array: $exposed_entity.is_array.to_owned(),
-				refers_to: $exposed_entity
-					.targets
-					.iter()
-					.map(|target| {
-						target
-							.to_qn($factory, $factory_meta, $blueprint, $blueprint_meta, $convert_lossless)?
-							.context("Exposed entity references must not be null")
-					})
-					.collect::<Result<_>>()?
+			if $exposed_entity.is_array {
+				ExposedEntity::Array(
+					$exposed_entity
+						.targets
+						.iter()
+						.map(|target| {
+							target
+								.to_qn($factory, $factory_meta, $blueprint, $blueprint_meta, $convert_lossless)?
+								.context("Exposed entity references must not be null")
+						})
+						.collect::<Result<_>>()?
+				)
+			} else {
+				if $exposed_entity.targets.len() > 1 {
+					bail!("Exposed entity is not an array but has multiple targets");
+				}
+
+				ExposedEntity::Single(
+					$exposed_entity
+						.targets
+						.first()
+						.map(|target| {
+							target
+								.to_qn($factory, $factory_meta, $blueprint, $blueprint_meta, $convert_lossless)?
+								.context("Exposed entity references must not be null")
+						})
+						.transpose()?
+				)
 			}
 		))
 	};
@@ -2341,15 +2520,13 @@ macro_rules! impl_exposed_entity {
 	) => {
 		Ok((
 			$exposed_entity.0.to_owned(),
-			ExposedEntity {
-				is_array: false,
-				refers_to: vec![
-					$exposed_entity
-						.1
-						.to_qn($factory, $factory_meta, $blueprint, $blueprint_meta, $convert_lossless)?
-						.context("Exposed entity references must not be null")?,
-				]
-			}
+			ExposedEntity::Single($exposed_entity.1.to_qn(
+				$factory,
+				$factory_meta,
+				$blueprint,
+				$blueprint_meta,
+				$convert_lossless
+			)?)
 		))
 	};
 }
@@ -2570,21 +2747,100 @@ macro_rules! impl_game {
 
 											aliases
 										},
-										exposed_entities: sub_entity_blueprint
-											.exposed_entities
-											.iter()
-											.map(|exposed_entity| -> Result<_> {
-												impl_exposed_entity!(
-													$game,
-													exposed_entity,
-													factory,
-													factory_meta,
-													blueprint,
-													blueprint_meta,
-													convert_lossless
-												)
-											})
-											.collect::<Result<_>>()?,
+										exposed_entities: {
+											let mut exposed_entities = OrderMap::default();
+											for (name, exposed_entity) in sub_entity_blueprint
+												.exposed_entities
+												.iter()
+												.map(|exposed_entity| -> Result<_> {
+													impl_exposed_entity!(
+														$game,
+														exposed_entity,
+														factory,
+														factory_meta,
+														blueprint,
+														blueprint_meta,
+														convert_lossless
+													)
+												})
+												.collect::<Result<Vec<_>>>()?
+											{
+												// Collect the exposed entities according to QN's rules for emitting them
+												// Allows roundtripping of H2016 entities that have multiple targets for an exposed entity
+												// May not be consistent with what the game actually treats them as
+												exposed_entities
+													.entry(name)
+													.and_modify(|existing| {
+														*existing = match (&existing, &exposed_entity) {
+															(
+																ExposedEntity::Single(None),
+																ExposedEntity::Single(None)
+															) => ExposedEntity::Single(None),
+
+															(
+																ExposedEntity::Single(None),
+																ExposedEntity::Single(Some(target))
+															) => ExposedEntity::Single(Some(target.to_owned())),
+
+															(
+																ExposedEntity::Single(Some(existing_target)),
+																ExposedEntity::Single(None)
+															) => ExposedEntity::Single(Some(existing_target.to_owned())),
+
+															(
+																ExposedEntity::Single(Some(existing_target)),
+																ExposedEntity::Single(Some(target))
+															) => ExposedEntity::Array(vec![
+																existing_target.to_owned(),
+																target.to_owned(),
+															]),
+
+															(
+																ExposedEntity::Single(None),
+																ExposedEntity::Array(targets)
+															) => ExposedEntity::Array(targets.to_owned()),
+
+															(
+																ExposedEntity::Single(Some(existing_target)),
+																ExposedEntity::Array(targets)
+															) => ExposedEntity::Array(
+																std::iter::once(existing_target.to_owned())
+																	.chain(targets.to_owned())
+																	.collect()
+															),
+
+															(
+																ExposedEntity::Array(existing_targets),
+																ExposedEntity::Single(None)
+															) => ExposedEntity::Array(existing_targets.to_owned()),
+
+															(
+																ExposedEntity::Array(existing_targets),
+																ExposedEntity::Single(Some(target))
+															) => ExposedEntity::Array(
+																existing_targets
+																	.iter()
+																	.cloned()
+																	.chain(std::iter::once(target.to_owned()))
+																	.collect()
+															),
+
+															(
+																ExposedEntity::Array(existing_targets),
+																ExposedEntity::Array(targets)
+															) => ExposedEntity::Array(
+																existing_targets
+																	.iter()
+																	.cloned()
+																	.chain(targets.to_owned())
+																	.collect()
+															)
+														};
+													})
+													.or_insert(exposed_entity);
+											}
+											exposed_entities
+										},
 										exposed_interfaces: sub_entity_blueprint
 											.exposed_interfaces
 											.iter()
@@ -3665,16 +3921,31 @@ macro_rules! impl_game {
 									.exposed_entities
 									.iter()
 									.flat_map(|(exposed_name, exposed_entity)| {
-										exposed_entity.refers_to.iter().map(|target| {
-											Ok((
-												exposed_name.to_owned(),
-												target.to_game(
-													&entity_indices,
-													&reference_indices,
-													&external_scene_indices
-												)?
-											))
-										})
+										match exposed_entity {
+											ExposedEntity::Single(target) => vec![
+												target
+													.to_game(
+														&entity_indices,
+														&reference_indices,
+														&external_scene_indices
+													)
+													.map(|target| (exposed_name.to_owned(), target)),
+											],
+
+											ExposedEntity::Array(targets) => targets
+												.iter()
+												.map(|target| {
+													Ok((
+														exposed_name.to_owned(),
+														target.to_game(
+															&entity_indices,
+															&reference_indices,
+															&external_scene_indices
+														)?
+													))
+												})
+												.collect()
+										}
 									})
 									.collect::<Result<_>>()?,
 								exposed_interfaces: sub_entity
@@ -3741,18 +4012,28 @@ macro_rules! impl_game {
 										.map(|(exposed_name, exposed_entity)| {
 											Ok(SEntityTemplateExposedEntity {
 												name: exposed_name.to_owned(),
-												is_array: exposed_entity.is_array,
-												targets: exposed_entity
-													.refers_to
-													.iter()
-													.map(|target| {
-														target.to_game(
-															&entity_indices,
-															&reference_indices,
-															&external_scene_indices
-														)
-													})
-													.collect::<Result<_>>()?
+												is_array: match exposed_entity {
+													ExposedEntity::Single(_) => false,
+													ExposedEntity::Array(_) => true
+												},
+												targets: match exposed_entity {
+													ExposedEntity::Single(None) => vec![],
+													ExposedEntity::Single(Some(target)) => vec![target.to_game(
+														&entity_indices,
+														&reference_indices,
+														&external_scene_indices
+													)?],
+													ExposedEntity::Array(targets) => targets
+														.iter()
+														.map(|target| {
+															target.to_game(
+																&entity_indices,
+																&reference_indices,
+																&external_scene_indices
+															)
+														})
+														.collect::<Result<_>>()?
+												}
 											})
 										})
 										.collect::<Result<_>>()?,
@@ -3827,18 +4108,28 @@ macro_rules! impl_game {
 										.map(|(exposed_name, exposed_entity)| {
 											Ok(SEntityTemplateExposedEntity {
 												name: exposed_name.to_owned(),
-												is_array: exposed_entity.is_array,
-												targets: exposed_entity
-													.refers_to
-													.iter()
-													.map(|target| {
-														target.to_game(
-															&entity_indices,
-															&reference_indices,
-															&external_scene_indices
-														)
-													})
-													.collect::<Result<_>>()?
+												is_array: match exposed_entity {
+													ExposedEntity::Single(_) => false,
+													ExposedEntity::Array(_) => true
+												},
+												targets: match exposed_entity {
+													ExposedEntity::Single(None) => vec![],
+													ExposedEntity::Single(Some(target)) => vec![target.to_game(
+														&entity_indices,
+														&reference_indices,
+														&external_scene_indices
+													)?],
+													ExposedEntity::Array(targets) => targets
+														.iter()
+														.map(|target| {
+															target.to_game(
+																&entity_indices,
+																&reference_indices,
+																&external_scene_indices
+															)
+														})
+														.collect::<Result<_>>()?
+												}
 											})
 										})
 										.collect::<Result<_>>()?,

@@ -986,10 +986,10 @@ mod variant_impl {
 							external_scene_indices
 						)?),
 
-						Variant::EnumValue(value) => impl_fl_others!(
+						Variant::EnumValue(_value) => impl_fl_others!(
 							$game,
 							Self::new(glacier_bin1::game::fl::ZEditorEnumValue::from_qn(
-								value,
+								_value,
 								entity_indices,
 								reference_indices,
 								external_scene_indices
