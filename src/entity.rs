@@ -849,16 +849,17 @@ pub struct Property {
 #[cfg_attr(feature = "rune", derive(better_rune_derive::Any))]
 #[cfg_attr(feature = "rune", rune(item = ::quickentity_rs::entity))]
 #[cfg_attr(feature = "rune", rune_derive(DEBUG_FMT, PARTIAL_EQ, EQ, CLONE))]
-#[cfg_attr(feature = "rune", rune(constructor))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Type)]
 #[serde(try_from = "ExposedEntityProxy")]
 pub enum ExposedEntity {
 	/// A single target entity that will be accessed.
-	Single(Option<Ref>),
+	#[cfg_attr(feature = "rune", rune(constructor))]
+	Single(#[cfg_attr(feature = "rune", rune(get, set))] Option<Ref>),
 
 	/// An array of target entities that will be accessed.
-	Array(Vec<Ref>)
+	#[cfg_attr(feature = "rune", rune(constructor))]
+	Array(#[cfg_attr(feature = "rune", rune(get, set))] Vec<Ref>)
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
