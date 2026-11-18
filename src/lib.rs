@@ -3492,6 +3492,7 @@ macro_rules! impl_game {
 														.iter()
 														.filter(|&trigger_entity| {
 															trigger_entity.entity_ref.external_scene.is_some()
+																|| trigger_entity.entity_ref.exposed_entity.is_some()
 														})
 														.map(|trigger_entity| {
 															Ok(SExternalEntityTemplatePinConnection {
@@ -4199,12 +4200,11 @@ macro_rules! impl_game {
 						.map(|(trigger, entities)| -> Result<_> {
 							entities
 								.iter()
-								.filter(|&trigger_entity| trigger_entity.entity_ref.external_scene.is_none())
+								.filter(|&trigger_entity| {
+									trigger_entity.entity_ref.external_scene.is_none()
+										&& trigger_entity.entity_ref.exposed_entity.is_none()
+								})
 								.map(|trigger_entity| {
-									if trigger_entity.entity_ref.exposed_entity.is_some() {
-										bail!("Local pin connections cannot refer to exposed entities")
-									}
-
 									Ok(impl_h1_others!(
 										$game,
 										SEntityTemplatePinConnection {
