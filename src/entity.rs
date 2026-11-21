@@ -851,7 +851,7 @@ pub struct Property {
 #[cfg_attr(feature = "rune", rune_derive(DEBUG_FMT, PARTIAL_EQ, EQ, CLONE))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Type)]
-#[serde(try_from = "ExposedEntityProxy")]
+#[serde(try_from = "ExposedEntityProxy", into = "ExposedEntityProxy")]
 pub enum ExposedEntity {
 	/// A single target entity that will be accessed.
 	#[cfg_attr(feature = "rune", rune(constructor))]
@@ -876,6 +876,15 @@ enum ExposedEntityProxy {
 		/// The target entity (or entities) that will be accessed.
 		#[serde(rename = "refersTo")]
 		refers_to: Vec<Ref>
+	}
+}
+
+impl From<ExposedEntity> for ExposedEntityProxy {
+	fn from(value: ExposedEntity) -> Self {
+		match value {
+			ExposedEntity::Single(x) => Self::Single(x),
+			ExposedEntity::Array(x) => Self::Array(x)
+		}
 	}
 }
 
