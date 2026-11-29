@@ -664,7 +664,7 @@ impl Variant {
 	}
 }
 
-#[hotpath::measure_all]
+#[cfg_attr(feature = "hotpath", hotpath::measure_all)]
 impl Variant {
 	pub fn variant_type(&self) -> EcoString {
 		match self {

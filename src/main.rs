@@ -164,7 +164,7 @@ enum PatchCommand {
 }
 
 #[try_fn]
-#[hotpath::main]
+#[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() -> Result<()> {
 	if std::env::var("RUST_LOG").is_err() {
 		unsafe { std::env::set_var("RUST_LOG", "info") }

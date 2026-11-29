@@ -112,7 +112,7 @@ pub enum ArrayPatchDiagnostic {
 #[try_fn]
 #[context("Failure applying patch to entity")]
 #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn apply_patch(entity: &mut Entity, patch: Patch, mut emit: impl FnMut(Diagnostic) + Send + Sync) -> Result<bool> {
 	if patch.patch_version != PATCH_VERSION {
 		bail!(
@@ -136,7 +136,7 @@ pub fn apply_patch(entity: &mut Entity, patch: Patch, mut emit: impl FnMut(Diagn
 
 #[try_fn]
 #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn apply_patch_operation(
 	entity: &mut Entity,
 	operation: PatchOperation,
@@ -944,14 +944,14 @@ macro_rules! array_patch_logic {
 	($item_ty:ty, $selector_ty:path, $op_ty:ident, $item_eq_func:ident, $apply_func:ident, $gen_func:ident) => {
 		#[try_fn]
 		#[context("Failure applying array patch")]
-		#[hotpath::measure]
+		#[cfg_attr(feature = "hotpath", hotpath::measure)]
 		pub fn $apply_func(
 			arr: &mut Vec<$item_ty>,
 			patch: Vec<$op_ty>,
 			identifier: EcoString,
 			mut emit: impl FnMut(Diagnostic)
 		) -> Result<bool> {
-			#[hotpath::measure]
+			#[cfg_attr(feature = "hotpath", hotpath::measure)]
 			fn find_selector_index(arr: &[$item_ty], selector: &$selector_ty) -> Option<usize> {
 				let $selector_ty(wanted, occurrence) = selector;
 				let mut seen = 0usize;
@@ -1043,9 +1043,9 @@ macro_rules! array_patch_logic {
 			modified
 		}
 
-		#[hotpath::measure]
+		#[cfg_attr(feature = "hotpath", hotpath::measure)]
 		fn $gen_func(original: &[$item_ty], modified: &[$item_ty]) -> Vec<$op_ty> {
-			#[hotpath::measure]
+			#[cfg_attr(feature = "hotpath", hotpath::measure)]
 			fn selector_for_index(arr: &[$item_ty], index: usize) -> $selector_ty {
 				let item = arr
 					.get(index)
@@ -1214,7 +1214,7 @@ array_patch_logic!(
 #[auto_context]
 #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
 #[cfg_attr(feature = "rune", rune::function(keep))]
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn generate_patch(original: &Entity, modified: &Entity) -> Result<Patch> {
 	if original.quickentity_version != modified.quickentity_version {
 		bail!("Can't create patches between differing QuickEntity versions!")
@@ -2095,7 +2095,7 @@ pub fn generate_patch(original: &Entity, modified: &Entity) -> Result<Patch> {
 #[try_fn]
 #[context("Failure converting string property name to ID")]
 #[auto_context]
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn convert_string_property_name_to_id(property_name: &str) -> Result<PropertyID> {
 	if let Ok(i) = property_name.parse::<u32>()
 		&& !PropertyID::is_known(property_name)
@@ -2109,7 +2109,7 @@ fn convert_string_property_name_to_id(property_name: &str) -> Result<PropertyID>
 #[try_fn]
 #[context("Failure getting factory dependencies")]
 #[auto_context]
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn get_factory_references(entity: &Entity, always_add_external_scenes: bool) -> Result<Vec<ResourceReference>> {
 	vec![
 		// blueprint first
@@ -2292,7 +2292,7 @@ fn get_factory_references(entity: &Entity, always_add_external_scenes: bool) -> 
 	.collect()
 }
 
-#[hotpath::measure]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn get_blueprint_references(entity: &Entity, always_add_external_scenes: bool) -> Vec<ResourceReference> {
 	vec![
 		if always_add_external_scenes || entity.sub_type != SubType::Template {
@@ -2598,7 +2598,7 @@ macro_rules! impl_game {
 			#[context("Failure converting game entity to QN")]
 			#[auto_context]
 			#[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-			#[hotpath::measure]
+			#[cfg_attr(feature = "hotpath", hotpath::measure)]
 			fn to_qn(
 				&self,
 				factory: &Self::Factory,
@@ -3289,7 +3289,7 @@ macro_rules! impl_game {
 			#[context("Failure converting QN entity to game")]
 			#[auto_context]
 			#[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-			#[hotpath::measure]
+			#[cfg_attr(feature = "hotpath", hotpath::measure)]
 			fn from_qn(
 				entity: &Entity,
 				_: &HashMap<EntityID, usize>,
@@ -4186,7 +4186,7 @@ macro_rules! impl_game {
 				#[try_fn]
 				#[context("Failure getting pin connections for event")]
 				#[auto_context]
-				#[hotpath::measure]
+				#[cfg_attr(feature = "hotpath", hotpath::measure)]
 				fn pin_connections_for_event(
 					entity_id: EntityID,
 					event: &EcoString,
@@ -4255,7 +4255,7 @@ macro_rules! impl_game {
 				#[try_fn]
 				#[context("Failure getting local pin connections for event")]
 				#[auto_context]
-				#[hotpath::measure]
+				#[cfg_attr(feature = "hotpath", hotpath::measure)]
 				fn local_pin_connections_for_event(
 					entity_id: EntityID,
 					event: &EcoString,

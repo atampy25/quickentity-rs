@@ -1150,7 +1150,7 @@ impl Ref {
 	}
 }
 
-#[hotpath::measure_all]
+#[cfg_attr(feature = "hotpath", hotpath::measure_all)]
 impl Ref {
 	#[cfg_attr(feature = "rune", rune::function(keep, path = Self::local))]
 	pub fn local(entity_id: EntityID) -> Self {
