@@ -445,6 +445,201 @@ pub struct SubEntity {
 	pub subsets: OrderMap<EcoString, Vec<EntityID>>
 }
 
+impl SubEntity {
+	/// Run `visit` on all [`Ref`]s in this sub-entity, including those in property values (whether scalar or inside an array/other container).
+	#[try_fn]
+	pub fn visit_refs<E>(&self, mut visit: impl FnMut(&Ref) -> Result<(), E>) -> Result<(), E> {
+		if let Some(parent) = &self.parent {
+			visit(parent)?;
+		}
+
+		for connections in self.events.values() {
+			for connection in connections.values() {
+				for pin_connection in connection {
+					visit(&pin_connection.entity_ref)?;
+				}
+			}
+		}
+
+		for exposed in self.exposed_entities.values() {
+			match exposed {
+				ExposedEntity::Single(Some(r)) => visit(r)?,
+				ExposedEntity::Array(refs) => {
+					for r in refs {
+						visit(r)?;
+					}
+				}
+				ExposedEntity::Single(None) => {}
+			}
+		}
+
+		self.visit_variants(|v| {
+			v.recurse(&mut |v| match v {
+				Variant::Ref(Some(r)) => visit(r),
+				_ => Ok(())
+			})
+		})?;
+	}
+
+	/// Run `visit` on all [`Ref`]s in this sub-entity, including those in property values (whether scalar or inside an array/other container).
+	/// Takes a mutable reference, allowing modifying the references in place.
+	#[try_fn]
+	pub fn visit_refs_mut<E>(&mut self, mut visit: impl FnMut(&mut Ref) -> Result<(), E>) -> Result<(), E> {
+		if let Some(parent) = &mut self.parent {
+			visit(parent)?;
+		}
+
+		for connections in self.events.values_mut() {
+			for connection in connections.values_mut() {
+				for pin_connection in connection {
+					visit(&mut pin_connection.entity_ref)?;
+				}
+			}
+		}
+
+		for exposed in self.exposed_entities.values_mut() {
+			match exposed {
+				ExposedEntity::Single(Some(r)) => visit(r)?,
+				ExposedEntity::Array(refs) => {
+					for r in refs {
+						visit(r)?;
+					}
+				}
+				ExposedEntity::Single(None) => {}
+			}
+		}
+
+		self.visit_variants_mut(|v| {
+			v.recurse_mut(&mut |v| match v {
+				Variant::Ref(Some(r)) => visit(r),
+				_ => Ok(())
+			})
+		})?;
+	}
+
+	/// Run `visit` on all local entity references (i.e. pin connections, property aliases, etc. which are not permitted to specify a full Ref) in this sub-entity.
+	/// Disjoint to [`Self::visit_refs`].
+	#[try_fn]
+	pub fn visit_local_refs<E>(&self, mut visit: impl FnMut(EntityID) -> Result<(), E>) -> Result<(), E> {
+		for connections in self.input_forwardings.values().chain(self.output_forwardings.values()) {
+			for connection in connections.values() {
+				for pin_connection in connection {
+					visit(pin_connection.entity_id)?;
+				}
+			}
+		}
+
+		for alias in self.property_aliases.values().flatten() {
+			visit(alias.original_entity)?;
+		}
+
+		for &exposed in self.exposed_interfaces.values() {
+			visit(exposed)?;
+		}
+
+		for &subset in self.subsets.values().flatten() {
+			visit(subset)?;
+		}
+	}
+
+	/// Run `visit` on all local entity references (i.e. pin connections, property aliases, etc. which are not permitted to specify a full Ref) in this sub-entity.
+	/// Disjoint to [`Self::visit_refs_mut`].
+	/// Takes a mutable reference, allowing modifying the entity IDs in place.
+	#[try_fn]
+	pub fn visit_local_refs_mut<E>(&mut self, mut visit: impl FnMut(&mut EntityID) -> Result<(), E>) -> Result<(), E> {
+		for connections in self
+			.input_forwardings
+			.values_mut()
+			.chain(self.output_forwardings.values_mut())
+		{
+			for connection in connections.values_mut() {
+				for pin_connection in connection {
+					visit(&mut pin_connection.entity_id)?;
+				}
+			}
+		}
+
+		for alias in self.property_aliases.values_mut().flatten() {
+			visit(&mut alias.original_entity)?;
+		}
+
+		for exposed in self.exposed_interfaces.values_mut() {
+			visit(exposed)?;
+		}
+
+		for subset in self.subsets.values_mut().flatten() {
+			visit(subset)?;
+		}
+	}
+
+	/// Run `visit` on all [`Variant`]s in this sub-entity, including those in property values and pin connections.
+	#[try_fn]
+	pub fn visit_variants<E>(&self, mut visit: impl FnMut(&Variant) -> Result<(), E>) -> Result<(), E> {
+		for prop in self
+			.properties
+			.values()
+			.chain(self.platform_specific_properties.values().flat_map(|x| x.values()))
+		{
+			visit(&prop.value)?;
+		}
+
+		for value in self
+			.events
+			.values()
+			.flat_map(|x| x.values())
+			.flatten()
+			.filter_map(|x| x.value.as_ref())
+		{
+			visit(value)?;
+		}
+
+		for value in self
+			.input_forwardings
+			.values()
+			.chain(self.output_forwardings.values())
+			.flat_map(|x| x.values())
+			.flatten()
+			.filter_map(|x| x.value.as_ref())
+		{
+			visit(value)?;
+		}
+	}
+
+	/// Run `visit` on all [`Variant`]s in this sub-entity, including those in property values and pin connections.
+	/// Takes a mutable reference, allowing modifying the variants in place.
+	#[try_fn]
+	pub fn visit_variants_mut<E>(&mut self, mut visit: impl FnMut(&mut Variant) -> Result<(), E>) -> Result<(), E> {
+		for prop in self.properties.values_mut().chain(
+			self.platform_specific_properties
+				.values_mut()
+				.flat_map(|x| x.values_mut())
+		) {
+			visit(&mut prop.value)?;
+		}
+
+		for value in self
+			.events
+			.values_mut()
+			.flat_map(|x| x.values_mut())
+			.flatten()
+			.filter_map(|x| x.value.as_mut())
+		{
+			visit(value)?;
+		}
+
+		for value in self
+			.input_forwardings
+			.values_mut()
+			.chain(self.output_forwardings.values_mut())
+			.flat_map(|x| x.values_mut())
+			.flatten()
+			.filter_map(|x| x.value.as_mut())
+		{
+			visit(value)?;
+		}
+	}
+}
+
 impl Default for SubEntity {
 	fn default() -> Self {
 		Self {

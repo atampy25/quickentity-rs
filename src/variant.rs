@@ -750,6 +750,41 @@ impl Variant {
 			_ => false
 		}
 	}
+
+	/// Recursively traverse the variant and any Variant values contained within, applying the given function to each variant.
+	#[try_fn]
+	pub fn recurse<E>(&self, f: &mut impl FnMut(&Self) -> Result<(), E>) -> Result<(), E> {
+		f(self)?;
+
+		match self {
+			Self::PairStringVariant(_, inner) => inner.recurse(f)?,
+			Self::Variant(inner) => inner.recurse(f)?,
+			Self::Array(_, items) => {
+				for item in items {
+					item.recurse(f)?;
+				}
+			}
+			_ => {}
+		}
+	}
+
+	/// Recursively traverse the variant and any Variant values contained within, applying the given function to each variant.
+	/// Takes a mutable reference, allowing modifying the variant in place.
+	#[try_fn]
+	pub fn recurse_mut<E>(&mut self, f: &mut impl FnMut(&mut Self) -> Result<(), E>) -> Result<(), E> {
+		f(self)?;
+
+		match self {
+			Self::PairStringVariant(_, inner) => inner.recurse_mut(f)?,
+			Self::Variant(inner) => inner.recurse_mut(f)?,
+			Self::Array(_, items) => {
+				for item in items {
+					item.recurse_mut(f)?;
+				}
+			}
+			_ => {}
+		}
+	}
 }
 
 mod variant_impl {
