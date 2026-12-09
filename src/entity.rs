@@ -916,7 +916,7 @@ impl Type for PinConnection {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Type)]
-#[serde(untagged)]
+#[serde(rename = "PinConnection", untagged)]
 enum PinConnectionProxy {
 	RefWithValue {
 		#[serde(rename = "ref")]
@@ -980,7 +980,7 @@ impl Type for LocalPinConnection {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Type)]
-#[serde(untagged)]
+#[serde(rename = "LocalPinConnection", untagged)]
 enum LocalPinConnectionProxy {
 	RefWithValue {
 		#[serde(rename = "ref")]
@@ -1059,7 +1059,7 @@ pub enum ExposedEntity {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Type)]
-#[serde(untagged)]
+#[serde(rename = "ExposedEntity", untagged)]
 enum ExposedEntityProxy {
 	Single(Option<Ref>),
 	Array(Vec<Ref>),
@@ -1542,7 +1542,7 @@ mod ref_impl {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize, Type)]
-#[serde(untagged)]
+#[serde(rename = "Ref", untagged)]
 enum RefProxy {
 	Short(EntityID),
 	Full {
