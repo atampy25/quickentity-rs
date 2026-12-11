@@ -2122,7 +2122,7 @@ fn get_factory_references(entity: &Entity, always_add_external_scenes: bool) -> 
 			entity
 				.external_scenes
 				.par_iter()
-				.map(|scene| ResourceReference {
+				.map(|&scene| ResourceReference {
 					id: scene,
 					flags: Default::default()
 				})
@@ -2299,7 +2299,7 @@ fn get_blueprint_references(entity: &Entity, always_add_external_scenes: bool) -
 			entity
 				.external_scenes
 				.par_iter()
-				.map(|scene| ResourceReference {
+				.map(|&scene| ResourceReference {
 					id: scene,
 					flags: Default::default()
 				})
