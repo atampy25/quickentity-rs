@@ -646,10 +646,10 @@ impl Default for SubEntity {
 			parent: None,
 			name: Default::default(),
 			factory: ResourceReference {
-				resource: glacier_commons::rid!("[modules:/zentity.class].entitytype"),
+				id: glacier_commons::rid!("[modules:/zentity.class].pc_entitytype"),
 				flags: Default::default()
 			},
-			blueprint: glacier_commons::rid!("[modules:/zentity.class].entityblueprint"),
+			blueprint: glacier_commons::rid!("[modules:/zentity.class].pc_entityblueprint"),
 			editor_only: false,
 			excluded_platforms: Default::default(),
 			properties: Default::default(),
@@ -1455,7 +1455,7 @@ mod ref_impl {
 												.to_owned() as usize
 										)
 										.context("External scene type index does not exist in factory metadata")?
-										.resource
+										.id
 								))
 							},
 							exposed_entity: (!self.exposed_entity.is_empty()).then(|| self.exposed_entity.to_owned())

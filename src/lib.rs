@@ -2114,7 +2114,7 @@ fn get_factory_references(entity: &Entity, always_add_external_scenes: bool) -> 
 	vec![
 		// blueprint first
 		vec![ResourceReference {
-			resource: entity.blueprint.to_owned(),
+			id: entity.blueprint,
 			flags: Default::default()
 		}],
 		// then external scenes
@@ -2123,7 +2123,7 @@ fn get_factory_references(entity: &Entity, always_add_external_scenes: bool) -> 
 				.external_scenes
 				.par_iter()
 				.map(|scene| ResourceReference {
-					resource: scene.to_owned(),
+					id: scene,
 					flags: Default::default()
 				})
 				.collect()
@@ -2300,7 +2300,7 @@ fn get_blueprint_references(entity: &Entity, always_add_external_scenes: bool) -
 				.external_scenes
 				.par_iter()
 				.map(|scene| ResourceReference {
-					resource: scene.to_owned(),
+					id: scene,
 					flags: Default::default()
 				})
 				.collect::<Vec<_>>()
@@ -2311,7 +2311,7 @@ fn get_blueprint_references(entity: &Entity, always_add_external_scenes: bool) -
 			.sub_entities
 			.iter()
 			.map(|(_, sub_entity)| ResourceReference {
-				resource: sub_entity.blueprint.to_owned(),
+				id: sub_entity.blueprint,
 				flags: Default::default()
 			})
 			.collect(),
@@ -2639,7 +2639,7 @@ macro_rules! impl_game {
 											.references
 											.get(sub_entity_blueprint.entity_type_resource_index as usize)
 											.context("Entity resource index referred to nonexistent dependency")?
-											.resource,
+											.id,
 										parent: sub_entity_factory.logical_parent.to_qn(
 											factory,
 											factory_meta,
@@ -2874,14 +2874,7 @@ macro_rules! impl_game {
 						factory
 							.external_scene_type_indices_in_resource_header
 							.iter()
-							.map(|scene_index| {
-								Ok(factory_meta
-									.references
-									.get(*scene_index as usize)
-									.ctx?
-									.resource
-									.to_owned())
-							})
+							.map(|scene_index| { Ok(factory_meta.references.get(*scene_index as usize).ctx?.id) })
 							.collect::<Result<_>>()?
 					),
 					override_deletes: blueprint
@@ -3329,7 +3322,7 @@ macro_rules! impl_game {
 					.references
 					.par_iter()
 					.enumerate()
-					.map(|(x, y)| (y.resource.to_owned(), x.to_owned()))
+					.map(|(x, y)| (y.id, x))
 					.collect();
 
 				let mut factory = impl_fl_others!(
@@ -3352,7 +3345,7 @@ macro_rules! impl_game {
 							.enumerate()
 							.filter_map(|(idx, reference)| entity
 								.external_scenes
-								.contains(&reference.resource)
+								.contains(&reference.id)
 								.then_some(idx as i32))
 							.collect(),
 						external_scene_runtime_resource_ids: entity
@@ -3400,7 +3393,7 @@ macro_rules! impl_game {
 									.references
 									.get(*scene_index as usize)
 									.context("External scene index referred to nonexistent dependency")?
-									.resource,
+									.id,
 								idx
 							))
 						})
@@ -3605,7 +3598,7 @@ macro_rules! impl_game {
 									.enumerate()
 									.filter_map(|(idx, reference)| entity
 										.external_scenes
-										.contains(&reference.resource)
+										.contains(&reference.id)
 										.then_some(idx as i32))
 									.collect(),
 								pin_connection_overrides,
@@ -3659,7 +3652,7 @@ macro_rules! impl_game {
 						.references
 						.par_iter()
 						.enumerate()
-						.map(|(x, y)| (y.resource.to_owned(), x.to_owned()))
+						.map(|(x, y)| (y.id, x))
 						.collect();
 
 				factory.property_overrides = entity
@@ -3727,8 +3720,7 @@ macro_rules! impl_game {
 									&reference_indices,
 									&external_scene_indices
 								)?,
-								entity_type_resource_index: *reference_indices.get(&sub_entity.factory.resource).ctx?
-									as i32,
+								entity_type_resource_index: *reference_indices.get(&sub_entity.factory.id).ctx? as i32,
 								property_values: sub_entity
 									.properties
 									.iter()
@@ -3768,9 +3760,8 @@ macro_rules! impl_game {
 										&reference_indices,
 										&external_scene_indices
 									)?,
-									entity_type_resource_index: *reference_indices
-										.get(&sub_entity.factory.resource)
-										.ctx? as i32,
+									entity_type_resource_index: *reference_indices.get(&sub_entity.factory.id).ctx?
+										as i32,
 									property_values: sub_entity
 										.properties
 										.iter()
@@ -3834,9 +3825,8 @@ macro_rules! impl_game {
 										&reference_indices,
 										&external_scene_indices
 									)?,
-									entity_type_resource_index: *reference_indices
-										.get(&sub_entity.factory.resource)
-										.ctx? as i32,
+									entity_type_resource_index: *reference_indices.get(&sub_entity.factory.id).ctx?
+										as i32,
 									property_values: sub_entity
 										.properties
 										.iter()

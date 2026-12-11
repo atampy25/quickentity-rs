@@ -564,7 +564,7 @@ mod enum_impl {
 				enum_type: value
 					.resource
 					.as_ref()
-					.map(|x| ZRuntimeResourceID::from_u64(*reference_indices.get(&x.resource).unwrap() as u64))
+					.map(|x| ZRuntimeResourceID::from_u64(*reference_indices.get(&x.id).unwrap() as u64))
 					.unwrap_or(ZRuntimeResourceID {
 						id_high: u32::MAX,
 						id_low: u32::MAX
@@ -961,7 +961,7 @@ mod variant_impl {
 
 						Variant::Resource(as_resourceid, value) => match value {
 							Some(value) => {
-								let &idx = reference_indices.get(&value.resource).unwrap();
+								let &idx = reference_indices.get(&value.id).unwrap();
 
 								if *as_resourceid {
 									Self::new(ZResourceID::from_u64(idx as u64))
